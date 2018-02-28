@@ -6,93 +6,106 @@
 #include <iostream>
 #include <memory>
 
-template <class T, typename K = std::size_t>
+template <class Scalar, typename Value = std::size_t>
 class Interval {
 public:
-    K start;
-    K stop;
-    T value;
-    Interval(K s, K e, const T& v)
+    Value start;
+    Value stop;
+    Scalar value;
+    Interval(Value s, Value e, const Scalar& v)
         : start(s)
         , stop(e)
         , value(v)
     { }
 };
 
-template <class T, typename K>
-K intervalStart(const Interval<T,K>& i) {
+template <class Scalar, typename Value>
+Value intervalStart(const Interval<Scalar,Value>& i) {
     return i.start;
 }
 
-template <class T, typename K>
-K intervalStop(const Interval<T,K>& i) {
+template <class Scalar, typename Value>
+Value intervalStop(const Interval<Scalar,Value>& i) {
     return i.stop;
 }
 
-template <class T, typename K>
-  std::ostream& operator<<(std::ostream& out, Interval<T,K>& i) {
+template <class Scalar, typename Value>
+  std::ostream& operator<<(std::ostream& out, Interval<Scalar,Value>& i) {
     out << "Interval(" << i.start << ", " << i.stop << "): " << i.value;
     return out;
 }
 
-template <class T, typename K = std::size_t>
 class IntervalStartSorter {
 public:
-    bool operator() (const Interval<T,K>& a, const Interval<T,K>& b) {
+    template <class Scalar, typename Value>
+    bool operator()(const Interval<Scalar, Value>& a, const Interval<Scalar, Value>& b) {
         return a.start < b.start;
     }
 };
 
-template <class T, typename K = std::size_t>
+class IntervalStopSorter {
+public:
+    template <class Scalar, typename Value>
+    bool operator()(const Interval<Scalar, Value>& a, const Interval<Scalar, Value>& b) {
+        return a.stop < b.stop;
+    }
+};
+
+template <class Scalar, typename Value = std::size_t>
 class IntervalTree {
 
 public:
-    typedef Interval<T,K> interval;
-    typedef std::vector<interval> intervalVector;
-    typedef IntervalTree<T,K> intervalTree;
+    typedef Interval<Scalar,Value> interval;
+    typedef std::vector<interval> interval_vector;
 
-    intervalVector intervals;
-    std::unique_ptr<intervalTree> left;
-    std::unique_ptr<intervalTree> right;
-    K center;
+    interval_vector intervals;
+    std::unique_ptr<IntervalTree> left;
+    std::unique_ptr<IntervalTree> right;
+    Value center;
 
-    IntervalTree<T,K>(void)
+    IntervalTree<Scalar,Value>(void)
         : left(nullptr)
         , right(nullptr)
         , center(0)
     { }
 
-private:
-    std::unique_ptr<intervalTree> copyTree(const intervalTree& orig){
-        return std::unique_ptr<intervalTree>(new intervalTree(orig));
-    }
-public:
+    IntervalTree(IntervalTree&&) = default;
+    IntervalTree& operator=(IntervalTree&&) = default;
 
-    IntervalTree<T,K>(const intervalTree& other)
+    std::unique_ptr<IntervalTree> clone() const {
+        return std::unique_ptr<IntervalTree>(new IntervalTree(*this));
+    }
+
+    std::size_t bytes_used() const {
+        return (sizeof(*this) +
+                sizeof(interval_vector::value_type) * intervals.capacity() +
+                left  ? left->bytes_used()  : 0 +
+                right ? right->bytes_used() : 0);
+    }
+
+    IntervalTree<Scalar,Value>(const IntervalTree& other)
     :   intervals(other.intervals),
-        left(other.left ? copyTree(*other.left) : nullptr),
-        right(other.right ? copyTree(*other.right) : nullptr),
+        left(other.left ? other.left->clone() : nullptr),
+        right(other.right ? other.right->clone() : nullptr),
         center(other.center)
     {
     }
 
-public:
-
-    IntervalTree<T,K>& operator=(const intervalTree& other) {
+    IntervalTree<Scalar,Value>& operator=(const IntervalTree& other) {
         center = other.center;
         intervals = other.intervals;
-        left = other.left ? copyTree(*other.left) : nullptr;
-        right = other.right ? copyTree(*other.right) : nullptr;
+        left = other.left ? other.left->clone() : nullptr;
+        right = other.right ? other.right->clone() : nullptr;
         return *this;
     }
 
-    // Note: changes the order of ivals
-    IntervalTree<T,K>(
-            intervalVector& ivals,
+    // Note: changes the order of ivals, hence taking it by rvalue reference.
+    IntervalTree<Scalar,Value>(
+            interval_vector&& ivals,
             std::size_t depth = 16,
             std::size_t minbucket = 64,
-            K leftextent = 0,
-            K rightextent = 0,
+            Value leftextent = 0,
+            Value rightextent = 0,
             std::size_t maxbucket = 512
             )
         : left(nullptr)
@@ -100,96 +113,96 @@ public:
     {
 
         --depth;
-        IntervalStartSorter<T,K> intervalStartSorter;
         if (depth == 0 || (ivals.size() < minbucket && ivals.size() < maxbucket)) {
-            std::sort(ivals.begin(), ivals.end(), intervalStartSorter);
-            intervals = ivals;
+            std::sort(ivals.begin(), ivals.end(), IntervalStartSorter());
+            intervals = std::move(ivals);
         } else {
             if (leftextent == 0 && rightextent == 0) {
                 // sort intervals by start
-              std::sort(ivals.begin(), ivals.end(), intervalStartSorter);
+                std::sort(ivals.begin(), ivals.end(), IntervalStartSorter());
             }
 
-            K leftp = 0;
-            K rightp = 0;
-            K centerp = 0;
+            Value leftp = 0;
+            Value rightp = 0;
+            Value centerp = 0;
 
             if (leftextent || rightextent) {
                 leftp = leftextent;
                 rightp = rightextent;
             } else {
                 leftp = ivals.front().start;
-                std::vector<K> stops;
-                stops.resize(ivals.size());
-                transform(ivals.begin(), ivals.end(), stops.begin(), intervalStop<T,K>);
-                rightp = *max_element(stops.begin(), stops.end());
+                rightp = std::max_element(ivals.begin(), ivals.end(), IntervalStopSorter())->stop;
             }
 
-            //centerp = ( leftp + rightp ) / 2;
-            centerp = ivals.at(ivals.size() / 2).start;
+            centerp = ivals[ivals.size() / 2].start;
             center = centerp;
 
-            intervalVector lefts;
-            intervalVector rights;
+            interval_vector lefts;
+            interval_vector rights;
 
-            for (typename intervalVector::const_iterator i = ivals.begin(); i != ivals.end(); ++i) {
-                const interval& interval = *i;
-                if (interval.stop < center) {
-                    lefts.push_back(interval);
-                } else if (interval.start > center) {
-                    rights.push_back(interval);
+            for (const interval& interval_i : ivals) {
+                if (interval_i.stop < center) {
+                    lefts.push_back(interval_i);
+                } else if (interval_i.start > center) {
+                    rights.push_back(interval_i);
                 } else {
-                    intervals.push_back(interval);
+                    intervals.push_back(interval_i);
                 }
             }
 
             if (!lefts.empty()) {
-                left = std::unique_ptr<intervalTree>(new intervalTree(lefts, depth, minbucket, leftp, centerp));
+                left = std::unique_ptr<IntervalTree>(new IntervalTree(std::move(lefts), depth, minbucket, leftp, centerp));
             }
             if (!rights.empty()) {
-                right = std::unique_ptr<intervalTree>(new intervalTree(rights, depth, minbucket, centerp, rightp));
+                right = std::unique_ptr<IntervalTree>(new IntervalTree(std::move(rights), depth, minbucket, centerp, rightp));
             }
         }
     }
 
-    intervalVector findOverlapping(K start, K stop) const {
-	intervalVector ov;
-	this->findOverlapping(start, stop, ov);
-	return ov;
+    interval_vector findOverlapping(const Scalar & pos) const {
+        return findOverlapping(pos, pos);
     }
 
-    void findOverlapping(K start, K stop, intervalVector& overlapping) const {
-        if (!intervals.empty() && ! (stop < intervals.front().start)) {
-            for (typename intervalVector::const_iterator i = intervals.begin(); i != intervals.end(); ++i) {
-                const interval& interval = *i;
-                if (interval.stop >= start && interval.start <= stop) {
-                    overlapping.push_back(interval);
-                }
-            }
-        }
+    interval_vector findOverlapping(const Scalar & start, const Scalar & stop) const {
+        interval_vector ov;
+        findOverlapping(start, stop, [&ov](const interval& i) { ov.push_back(i); });
+        return ov;
+    }
 
+    template <typename F>
+    void findOverlapping(const Scalar & pos, F overlapping) const {
+        findOverlapping(pos, pos, overlapping);
+    }
+
+    template <typename F>
+    void findOverlapping(const Scalar & start, const Scalar & stop, F overlapping) const {
         if (left && start <= center) {
             left->findOverlapping(start, stop, overlapping);
         }
-
+        if (!intervals.empty() && stop >= intervals.front().start) {
+            for (const interval& interval : intervals) {
+                if (interval.stop >= start && interval.start <= stop) {
+                    overlapping(interval);
+                }
+            }
+        }
         if (right && stop >= center) {
             right->findOverlapping(start, stop, overlapping);
         }
-
     }
 
-    intervalVector findContained(K start, K stop) const {
-	intervalVector contained;
-	this->findContained(start, stop, contained);
-	return contained;
+    interval_vector findContained(Value start, Value stop) const {
+        interval_vector contained;
+        findContained(start, stop, contained);
+        return contained;
     }
 
-    void findContained(K start, K stop, intervalVector& contained) const {
-        if (!intervals.empty() && ! (stop < intervals.front().start)) {
-            for (typename intervalVector::const_iterator i = intervals.begin(); i != intervals.end(); ++i) {
-                const interval& interval = *i;
-                if (interval.start >= start && interval.stop <= stop) {
-                    contained.push_back(interval);
+    template <typename F>
+    void findContained(Value start, Value stop, F contained) const {
+        if (!intervals.empty() && !(stop < intervals.front().start)) {
+            for (const interval & interv : intervals) {
+                if (interv.start >= start && interv.stop <= stop) {
+                    contained(interv);
                 }
             }
         }
@@ -201,7 +214,6 @@ public:
         if (right && stop >= center) {
             right->findContained(start, stop, contained);
         }
-
     }
 
     ~IntervalTree(void) = default;
